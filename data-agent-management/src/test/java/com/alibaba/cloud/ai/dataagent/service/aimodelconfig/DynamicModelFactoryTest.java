@@ -28,7 +28,9 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -331,6 +333,61 @@ class DynamicModelFactoryTest {
 				|| "Bearer".equals(request.authorization()));
 	}
 
+	@Test
+	void createChatModel_doesNotAdvertiseBrotliAcceptEncoding() throws IOException {
+		ModelConfigDTO directConfig = ModelConfigDTO.builder()
+			.provider("deepseek")
+			.apiKey("sk-test-key")
+			.baseUrl(providerBaseUrl)
+			.modelName("deepseek-chat")
+			.build();
+
+		ChatModel directModel = dynamicModelFactory.createChatModel(directConfig);
+		assertEquals("provider response", directModel.call("Hello"));
+		assertDoesNotAdvertiseBrotli(singleProviderRequest().acceptEncoding());
+
+		proxyRequests = new CopyOnWriteArrayList<>();
+		proxyServer = startServer(proxyRequests, false);
+		ModelConfigDTO proxyConfig = ModelConfigDTO.builder()
+			.provider("deepseek")
+			.apiKey("sk-test-key")
+			.baseUrl("http://provider.invalid")
+			.modelName("deepseek-chat")
+			.proxyEnabled(true)
+			.proxyHost("127.0.0.1")
+			.proxyPort(proxyServer.getAddress().getPort())
+			.build();
+
+		ChatModel proxyModel = dynamicModelFactory.createChatModel(proxyConfig);
+		assertEquals("provider response", proxyModel.call("Hello through proxy"));
+		assertEquals(1, proxyRequests.size());
+		assertDoesNotAdvertiseBrotli(proxyRequests.get(0).acceptEncoding());
+	}
+
+	@Test
+	void createEmbeddingModel_doesNotAdvertiseBrotliAcceptEncoding() {
+		ModelConfigDTO config = ModelConfigDTO.builder()
+			.provider("siliconflow")
+			.apiKey("sk-test-key")
+			.baseUrl(providerBaseUrl)
+			.modelName("BAAI/bge-m3")
+			.build();
+
+		EmbeddingModel embeddingModel = dynamicModelFactory.createEmbeddingModel(config);
+		assertArrayEquals(new float[] { 0.125f, 0.875f }, embeddingModel.embed("Hello"));
+		assertDoesNotAdvertiseBrotli(singleProviderRequest().acceptEncoding());
+	}
+
+	private void assertDoesNotAdvertiseBrotli(String acceptEncoding) {
+		if (acceptEncoding == null || acceptEncoding.isBlank()) {
+			return;
+		}
+		boolean advertisesBrotli = Arrays.stream(acceptEncoding.split(","))
+			.map(token -> token.split(";")[0].trim().toLowerCase(Locale.ROOT))
+			.anyMatch("br"::equals);
+		assertFalse(advertisesBrotli, () -> "Accept-Encoding must not advertise br, but was: " + acceptEncoding);
+	}
+
 	private HttpServer startServer(List<CapturedRequest> requests, boolean requireProxyAuthentication)
 			throws IOException {
 		HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -345,7 +402,8 @@ class DynamicModelFactoryTest {
 		CapturedRequest request = new CapturedRequest(requestPath,
 				new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8),
 				exchange.getRequestHeaders().getFirst("Authorization"),
-				exchange.getRequestHeaders().getFirst("Proxy-Authorization"));
+				exchange.getRequestHeaders().getFirst("Proxy-Authorization"),
+				exchange.getRequestHeaders().getFirst("Accept-Encoding"));
 		requests.add(request);
 
 		if (requireProxyAuthentication && request.proxyAuthorization() == null) {
@@ -396,7 +454,8 @@ class DynamicModelFactoryTest {
 				""";
 	}
 
-	private record CapturedRequest(String path, String body, String authorization, String proxyAuthorization) {
+	private record CapturedRequest(String path, String body, String authorization, String proxyAuthorization,
+			String acceptEncoding) {
 	}
 
 }
