@@ -363,6 +363,13 @@
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-tika-document-reader</artifactId>
+            <exclusions>
+                <!-- Exclude org.brotli:dec so HttpClient5 does not negotiate br encoding and trigger JsonEOFException with Spring RestClient -->
+                <exclusion>
+                    <groupId>org.brotli</groupId>
+                    <artifactId>dec</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.httpcomponents.client5</groupId>
