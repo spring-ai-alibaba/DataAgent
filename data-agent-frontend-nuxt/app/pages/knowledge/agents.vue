@@ -491,6 +491,10 @@ import agentKnowledgeService, {
 } from '~/services/agentKnowledge/index';
 import agentService from '~/services/agent/index';
 import { useCrudPage } from '~/composables/useCrudPage/index';
+import {
+	createLatestRequestGuard,
+	parseRouteAgentId,
+} from '~/utils/agentRouteSync';
 
 interface KnowledgeForm extends AgentKnowledge {
 	answer?: string;
@@ -500,10 +504,11 @@ interface KnowledgeForm extends AgentKnowledge {
 const DEFAULT_AGENT_ID = 0;
 const route = useRoute();
 const agentId = ref<number>(DEFAULT_AGENT_ID);
+const loadGuard = createLatestRequestGuard();
 
 async function resolveAgentId() {
-	const routeAgentId = Number(route.query.agentId);
-	if (Number.isFinite(routeAgentId) && routeAgentId > 0) {
+	const routeAgentId = parseRouteAgentId(route.query.agentId);
+	if (routeAgentId !== undefined) {
 		agentId.value = routeAgentId;
 		return;
 	}
@@ -584,6 +589,7 @@ const {
 
 async function loadKnowledgeList() {
 	// Delegate to useCrudPage's loadItems — re-create wrapper since loadFn is dynamic
+	const requestToken = loadGuard.next();
 	queryParams.agentId = agentId.value;
 	loading.value = true;
 	try {
@@ -592,6 +598,7 @@ async function loadKnowledgeList() {
 			type: queryParams.type || '',
 			embeddingStatus: queryParams.embeddingStatus || '',
 		});
+		if (!loadGuard.isLatest(requestToken)) return;
 		if (result.success) {
 			knowledgeList.value = result.data || [];
 			total.value = result.total || 0;
@@ -602,9 +609,12 @@ async function loadKnowledgeList() {
 			});
 		}
 	} catch {
+		if (!loadGuard.isLatest(requestToken)) return;
 		$tip('加载知识列表失败', { color: 'error', icon: 'mdi-alert-circle' });
 	} finally {
-		loading.value = false;
+		if (loadGuard.isLatest(requestToken)) {
+			loading.value = false;
+		}
 	}
 }
 
@@ -889,6 +899,25 @@ async function saveKnowledge() {
 		saveLoading.value = false;
 	}
 }
+
+watch(
+	() => parseRouteAgentId(route.query.agentId),
+	(newAgentId) => {
+		if (newAgentId === undefined || newAgentId === agentId.value) return;
+		agentId.value = newAgentId;
+		queryParams.agentId = newAgentId;
+		queryParams.title = '';
+		queryParams.type = '';
+		queryParams.embeddingStatus = '';
+		queryParams.pageNum = 1;
+		knowledgeForm.value.agentId = newAgentId;
+		dialogVisible.value = false;
+		retryLoadingMap.value = {};
+		knowledgeList.value = [];
+		total.value = 0;
+		loadKnowledgeList();
+	},
+);
 
 onMounted(async () => {
 	await resolveAgentId();

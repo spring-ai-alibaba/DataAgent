@@ -410,10 +410,15 @@
 import agentService from '~/services/agent/index';
 import { promptService, type PromptConfig } from '~/services/prompt/index';
 import { useCrudPage } from '~/composables/useCrudPage/index';
+import {
+	createLatestRequestGuard,
+	parseRouteAgentId,
+} from '~/utils/agentRouteSync';
 
 const route = useRoute();
 const { $tip } = useNuxtApp();
 const { showConfirm } = useConfirm();
+const loadGuard = createLatestRequestGuard();
 
 // ——— 额外状态 ———
 const priorityDialogVisible = ref(false);
@@ -498,23 +503,29 @@ const {
 });
 
 async function loadConfigs() {
+	const requestToken = loadGuard.next();
 	loading.value = true;
 	try {
-		rawConfigs.value = await promptService.listByType(
+		const configs = await promptService.listByType(
 			promptType.value,
 			selectedAgentId.value,
 		);
-		rawConfigs.value.sort((a, b) => {
+		if (!loadGuard.isLatest(requestToken)) return;
+		configs.sort((a, b) => {
 			const orderA = a.displayOrder ?? 0;
 			const orderB = b.displayOrder ?? 0;
 			if (orderA !== orderB) return orderA - orderB;
 			return (b.priority ?? 0) - (a.priority ?? 0);
 		});
+		rawConfigs.value = configs;
 		selectedIds.value = [];
 	} catch {
+		if (!loadGuard.isLatest(requestToken)) return;
 		$tip('加载提示词配置失败', { color: 'error', icon: 'mdi-alert-circle' });
 	} finally {
-		loading.value = false;
+		if (loadGuard.isLatest(requestToken)) {
+			loading.value = false;
+		}
 	}
 }
 
@@ -735,6 +746,21 @@ async function resolveAgent() {
 	}
 	selectedAgentId.value = agentOptions.value[0]?.value;
 }
+
+watch(
+	() => parseRouteAgentId(route.query.agentId),
+	(newAgentId) => {
+		if (newAgentId === undefined || newAgentId === selectedAgentId.value)
+			return;
+		selectedAgentId.value = newAgentId;
+		searchKeyword.value = '';
+		selectedIds.value = [];
+		dialogVisible.value = false;
+		priorityDialogVisible.value = false;
+		rawConfigs.value = [];
+		loadConfigs();
+	},
+);
 
 onMounted(async () => {
 	try {
