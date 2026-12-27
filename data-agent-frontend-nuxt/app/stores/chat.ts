@@ -248,14 +248,28 @@ export const useChatStore = defineStore('chat', () => {
 		return newSession;
 	}
 
+	let historyVersion = 0;
+	// A previous stream may still be closing when the next message starts saving.
+	const turns = new WeakMap<ReturnType<typeof getSessionState>, symbol>();
+
+	async function refreshHistory(sessionId: string, clearBlocks = false) {
+		// A session can be selected again before its first request finishes.
+		const version = ++historyVersion;
+		const messages = await chatService.getSessionMessages(sessionId);
+		if (version !== historyVersion || currentSession.value?.id !== sessionId) return;
+		currentMessages.value = messages;
+		if (clearBlocks) nodeBlocks.value = [];
+	}
+
 	async function selectSession(session: ChatSession) {
 		// Save current session state
 		if (currentSession.value) {
 			saveViewToState(currentSession.value.id, { isStreaming, nodeBlocks });
 		}
+		if (currentSession.value?.id !== session.id) currentMessages.value = [];
 		currentSession.value = session;
 		syncStateToView(session.id, { isStreaming, nodeBlocks });
-		currentMessages.value = await chatService.getSessionMessages(session.id);
+		await refreshHistory(session.id);
 	}
 
 	async function renameSession(session: ExtendedChatSession, newTitle: string) {
@@ -297,25 +311,27 @@ export const useChatStore = defineStore('chat', () => {
 	async function sendMessage(query: string) {
 		if (!currentSession.value) return;
 
+		// Invalidate pending history before the asynchronous save, not just at stream start.
+		const sessionId = currentSession.value.id;
+		turns.set(getSessionState(sessionId), Symbol());
+		const version = ++historyVersion;
 		const needsTitle =
 			!currentSession.value.title || currentSession.value.title === '新会话';
 		const userMessage: ChatMessage = {
-			sessionId: currentSession.value.id,
+			sessionId,
 			role: 'user',
 			content: query,
 			messageType: 'text',
 			titleNeeded: needsTitle,
 		};
 
-		const saved = await chatService.saveMessage(
-			currentSession.value.id,
-			userMessage,
-		);
+		const saved = await chatService.saveMessage(sessionId, userMessage);
+		if (version !== historyVersion || currentSession.value?.id !== sessionId) return;
 		currentMessages.value.push(saved);
 
 		const request: GraphRequest = {
 			agentId: String(currentAgentId.value || ''),
-			conversationId: currentSession.value.id,
+			conversationId: sessionId,
 			query,
 			humanFeedback: requestOptions.value.humanFeedback,
 			nl2sqlOnly: requestOptions.value.nl2sqlOnly,
@@ -337,6 +353,7 @@ export const useChatStore = defineStore('chat', () => {
 		const sessionTitle = session.title;
 		const sessionState = getSessionState(sessionId);
 
+		historyVersion++;
 		lastRequest.value = request;
 		isStreaming.value = true;
 		nodeBlocks.value = [];
@@ -344,6 +361,9 @@ export const useChatStore = defineStore('chat', () => {
 		sessionState.isStreaming = true;
 		sessionState.nodeBlocks = [];
 		sessionState.lastRequest = request;
+		const turn = Symbol();
+		turns.set(sessionState, turn);
+		const isCurrentTurn = () => turns.get(sessionState) === turn;
 		sessionState.htmlReportContent = '';
 		sessionState.htmlReportSize = 0;
 		sessionState.markdownReportContent = '';
@@ -403,7 +423,7 @@ export const useChatStore = defineStore('chat', () => {
 		const closeStream = await graphService.streamSearch(
 			request,
 			async (response: GraphNodeResponse) => {
-				if (response.error) return;
+				if (!isCurrentTurn() || response.error) return;
 				if (sessionState.lastRequest)
 					sessionState.lastRequest.threadId = response.threadId;
 				if (response.eventType === GraphEventType.FINAL_ANSWER) {
@@ -450,6 +470,7 @@ export const useChatStore = defineStore('chat', () => {
 				scheduleViewSync();
 			},
 			async (error: Error) => {
+				if (!isCurrentTurn()) return;
 				console.error('Stream error:', error);
 				flushPendingSync();
 
@@ -476,6 +497,7 @@ export const useChatStore = defineStore('chat', () => {
 					.saveMessage(sessionId, errorMsg)
 					.catch((e) => console.error(e));
 
+				if (!isCurrentTurn()) return;
 				sessionState.isStreaming = false;
 				sessionState.closeStream = null;
 				currentStepId = null;
@@ -483,11 +505,11 @@ export const useChatStore = defineStore('chat', () => {
 					isStreaming.value = false;
 					isReportStreaming.value = false;
 					streamingReportContent.value = '';
-					currentMessages.value =
-						await chatService.getSessionMessages(sessionId);
+					await refreshHistory(sessionId);
 				}
 			},
 			async () => {
+				if (!isCurrentTurn()) return;
 				flushPendingSync();
 				if (sessionState.nodeBlocks.length > 0) {
 					const timelineMsg: ChatMessage = {
@@ -502,6 +524,7 @@ export const useChatStore = defineStore('chat', () => {
 							console.error(e);
 							return null;
 						});
+					if (!isCurrentTurn()) return;
 					if (savedTimeline && currentSession.value?.id === sessionId)
 						currentMessages.value.push(savedTimeline);
 				}
@@ -518,6 +541,7 @@ export const useChatStore = defineStore('chat', () => {
 						.catch((e) => console.error(e));
 				}
 
+				if (!isCurrentTurn()) return;
 				if (awaitingHumanFeedback && !finalReply) {
 					showHumanFeedback.value = true;
 				} else {
@@ -532,16 +556,16 @@ export const useChatStore = defineStore('chat', () => {
 
 				currentStepId = null;
 				await closeStream();
+				if (!isCurrentTurn()) return;
 				sessionState.closeStream = null;
 				if (currentSession.value?.id === sessionId) {
-					currentMessages.value =
-						await chatService.getSessionMessages(sessionId);
-					nodeBlocks.value = [];
+					await refreshHistory(sessionId, true);
 				}
 				console.log(`会话[${sessionTitle}]处理完成`);
 			},
 		);
-		sessionState.closeStream = closeStream;
+		if (isCurrentTurn()) sessionState.closeStream = closeStream;
+		else await closeStream();
 	}
 
 	async function stopStreaming() {
@@ -549,12 +573,14 @@ export const useChatStore = defineStore('chat', () => {
 		const sessionId = currentSession.value.id;
 		const sessionState = getSessionState(sessionId);
 		if (!sessionState.closeStream) return;
+		const turn = turns.get(sessionState);
 
 		try {
 			await sessionState.closeStream(true);
 		} catch (error) {
 			console.error('停止后端图任务失败:', error);
 		}
+		if (turns.get(sessionState) !== turn) return;
 		sessionState.closeStream = null;
 		sessionState.isStreaming = false;
 		sessionState.nodeBlocks = [];
@@ -570,12 +596,12 @@ export const useChatStore = defineStore('chat', () => {
 			.saveMessage(sessionId, warningMsg)
 			.catch((e) => console.error(e));
 
-		if (currentSession.value?.id === sessionId) {
+		if (currentSession.value?.id === sessionId && turns.get(sessionState) === turn) {
 			isStreaming.value = false;
 			nodeBlocks.value = [];
 			isReportStreaming.value = false;
 			streamingReportContent.value = '';
-			currentMessages.value = await chatService.getSessionMessages(sessionId);
+			await refreshHistory(sessionId);
 		}
 	}
 
