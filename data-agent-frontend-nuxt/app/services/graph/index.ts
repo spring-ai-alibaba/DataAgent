@@ -170,18 +170,17 @@ class GraphService {
       if (isCompleted) {
         return;
       }
-      // EventSource.CLOSED = 2: connection was closed (normal after complete)
-      if (eventSource.readyState === EventSource.CLOSED) {
-        return;
-      }
+      // A failed handshake can also put EventSource in CLOSED before error fires.
+      isCompleted = true;
+      eventSource.close();
       console.error("EventSource error:", _error);
       if (onError) {
         await onError(new Error("Stream connection failed"));
       }
-      eventSource.close();
     };
 
     eventSource.addEventListener("complete", async () => {
+      if (isCompleted) return;
       isCompleted = true;
       eventSource.close();
       if (onComplete) {
