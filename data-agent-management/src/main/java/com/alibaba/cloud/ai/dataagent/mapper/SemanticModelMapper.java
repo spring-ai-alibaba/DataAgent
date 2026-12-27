@@ -50,13 +50,29 @@ public interface SemanticModelMapper {
 	 */
 	@Select("""
 			SELECT * FROM semantic_model
-			WHERE column_name LIKE CONCAT('%', #{keyword}, '%')
+			WHERE table_name LIKE CONCAT('%', #{keyword}, '%')
+			   OR column_name LIKE CONCAT('%', #{keyword}, '%')
 			   OR business_name LIKE CONCAT('%', #{keyword}, '%')
 			   OR business_description LIKE CONCAT('%', #{keyword}, '%')
 			   OR synonyms LIKE CONCAT('%', #{keyword}, '%')
 			ORDER BY created_time DESC
 			""")
 	List<SemanticModel> searchByKeyword(@Param("keyword") String keyword);
+
+	/**
+	 * Search semantic models by agent ID and keyword
+	 */
+	@Select("""
+			SELECT * FROM semantic_model
+			WHERE agent_id = #{agentId}
+			  AND (table_name LIKE CONCAT('%', #{keyword}, '%')
+			   OR column_name LIKE CONCAT('%', #{keyword}, '%')
+			   OR business_name LIKE CONCAT('%', #{keyword}, '%')
+			   OR business_description LIKE CONCAT('%', #{keyword}, '%')
+			   OR synonyms LIKE CONCAT('%', #{keyword}, '%'))
+			ORDER BY created_time DESC
+			""")
+	List<SemanticModel> searchByAgentIdAndKeyword(@Param("agentId") Long agentId, @Param("keyword") String keyword);
 
 	/**
 	 * Batch enable fields

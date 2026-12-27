@@ -80,13 +80,31 @@ class SemanticModelControllerTest {
 	}
 
 	@Test
-	void list_keywordPrioritizedOverAgentId() {
-		when(semanticModelService.search("test")).thenReturn(List.of());
+	void list_withKeywordAndAgentId_searchesWithinAgent() {
+		SemanticModel model = SemanticModel.builder().id(1L).agentId(1L).tableName("orders").build();
+		when(semanticModelService.search(1L, "orders")).thenReturn(List.of(model));
 
-		controller.list("test", 1L);
+		ApiResponse<List<SemanticModel>> result = controller.list("  orders  ", 1L);
 
-		verify(semanticModelService).search("test");
+		assertTrue(result.isSuccess());
+		assertEquals(1, result.getData().size());
+		verify(semanticModelService).search(1L, "orders");
+		verify(semanticModelService, never()).search(anyString());
 		verify(semanticModelService, never()).getByAgentId(anyLong());
+	}
+
+	@Test
+	void list_withBlankKeywordAndAgentId_callsGetByAgentId() {
+		SemanticModel model = SemanticModel.builder().id(1L).agentId(1L).build();
+		when(semanticModelService.getByAgentId(1L)).thenReturn(List.of(model));
+
+		ApiResponse<List<SemanticModel>> result = controller.list("   ", 1L);
+
+		assertTrue(result.isSuccess());
+		assertEquals(1, result.getData().size());
+		verify(semanticModelService).getByAgentId(1L);
+		verify(semanticModelService, never()).search(anyLong(), anyString());
+		verify(semanticModelService, never()).search(anyString());
 	}
 
 	@Test

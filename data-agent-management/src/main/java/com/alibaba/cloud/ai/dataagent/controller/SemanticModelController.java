@@ -61,8 +61,10 @@ public class SemanticModelController {
 	public ApiResponse<List<SemanticModel>> list(@RequestParam(value = "keyword", required = false) String keyword,
 			@RequestParam(value = "agentId", required = false) Long agentId) {
 		List<SemanticModel> result;
-		if (keyword != null && !keyword.trim().isEmpty()) {
-			result = semanticModelService.search(keyword);
+		String trimmedKeyword = keyword != null ? keyword.trim() : null;
+		if (trimmedKeyword != null && !trimmedKeyword.isEmpty()) {
+			result = agentId != null ? semanticModelService.search(agentId, trimmedKeyword)
+					: semanticModelService.search(trimmedKeyword);
 		}
 		else if (agentId != null) {
 			result = semanticModelService.getByAgentId(agentId);

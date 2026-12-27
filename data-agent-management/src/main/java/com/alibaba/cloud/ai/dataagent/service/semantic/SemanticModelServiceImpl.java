@@ -136,6 +136,14 @@ public class SemanticModelServiceImpl implements SemanticModelService {
 	}
 
 	@Override
+	public List<SemanticModel> search(Long agentId, String keyword) {
+		if (agentId == null) {
+			return semanticModelMapper.searchByKeyword(keyword);
+		}
+		return semanticModelMapper.searchByAgentIdAndKeyword(agentId, keyword);
+	}
+
+	@Override
 	public void deleteSemanticModel(Long id) {
 		semanticModelMapper.deleteById(id);
 	}

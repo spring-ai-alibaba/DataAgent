@@ -134,7 +134,8 @@ class SemanticModelService {
   async list(agentId?: number, keyword?: string): Promise<SemanticModel[]> {
     const params: { agentId?: string; keyword?: string } = {};
     if (agentId !== undefined) params.agentId = agentId.toString();
-    if (keyword) params.keyword = keyword;
+    const trimmedKeyword = keyword?.trim();
+    if (trimmedKeyword) params.keyword = trimmedKeyword;
 
     const response = await axios.get<ApiResponse<SemanticModel[]>>(API_BASE_URL, { params });
     return response.data.data || [];

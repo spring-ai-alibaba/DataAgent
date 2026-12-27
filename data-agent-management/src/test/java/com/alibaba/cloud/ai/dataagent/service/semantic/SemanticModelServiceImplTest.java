@@ -149,6 +149,29 @@ class SemanticModelServiceImplTest {
 	}
 
 	@Test
+	void search_withAgentId_delegatesToAgentScopedMapper() {
+		SemanticModel model = SemanticModel.builder().id(1L).agentId(1L).tableName("orders").build();
+		when(semanticModelMapper.searchByAgentIdAndKeyword(1L, "orders")).thenReturn(List.of(model));
+
+		List<SemanticModel> result = service.search(1L, "orders");
+
+		assertEquals(1, result.size());
+		verify(semanticModelMapper).searchByAgentIdAndKeyword(1L, "orders");
+		verify(semanticModelMapper, never()).searchByKeyword(anyString());
+	}
+
+	@Test
+	void search_withNullAgentId_delegatesToGlobalMapper() {
+		when(semanticModelMapper.searchByKeyword("orders")).thenReturn(List.of());
+
+		List<SemanticModel> result = service.search(null, "orders");
+
+		assertTrue(result.isEmpty());
+		verify(semanticModelMapper).searchByKeyword("orders");
+		verify(semanticModelMapper, never()).searchByAgentIdAndKeyword(anyLong(), anyString());
+	}
+
+	@Test
 	void deleteSemanticModel_delegatesToMapper() {
 		service.deleteSemanticModel(1L);
 		verify(semanticModelMapper).deleteById(1L);
