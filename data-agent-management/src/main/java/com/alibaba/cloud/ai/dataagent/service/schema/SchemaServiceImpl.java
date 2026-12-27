@@ -117,11 +117,17 @@ public class SchemaServiceImpl implements SchemaService {
 		// Finally assemble SchemaDTO
 		schemaDTO.setTable(tableList);
 
-		Set<String> foreignKeys = tableDocuments.stream()
-			.map(doc -> (String) doc.getMetadata().getOrDefault("foreignKey", ""))
-			.flatMap(fk -> Arrays.stream(fk.split("、")))
-			.filter(StringUtils::isNotBlank)
-			.collect(Collectors.toSet());
+		Set<String> loadedTables = tableList.stream().map(TableDTO::getName).collect(Collectors.toSet());
+		Set<String> foreignKeys = new LinkedHashSet<>();
+		for (int i = 0; i < mutableTableDocuments.size(); i++) {
+			// Keep original links, but do not expand beyond the tables loaded in this pass.
+			boolean original = i < tableDocuments.size();
+			for (ForeignKeyLink link : foreignKeyLinks(mutableTableDocuments.get(i))) {
+				if (original || (loadedTables.contains(link.sourceTable()) && loadedTables.contains(link.targetTable()))) {
+					foreignKeys.add(link.source() + "=" + link.target());
+				}
+			}
+		}
 		schemaDTO.setForeignKeys(new ArrayList<>(foreignKeys));
 	}
 
@@ -413,19 +419,45 @@ public class SchemaServiceImpl implements SchemaService {
 		Set<String> result = new HashSet<>();
 
 		for (Document doc : tableDocuments) {
-			String foreignKeyStr = (String) doc.getMetadata().getOrDefault("foreignKey", "");
-			if (StringUtils.isNotBlank(foreignKeyStr)) {
-				Arrays.stream(foreignKeyStr.split("、")).forEach(pair -> {
-					String[] parts = pair.split("=");
-					if (parts.length == 2) {
-						result.add(parts[0].trim());
-						result.add(parts[1].trim());
-					}
-				});
+			for (ForeignKeyLink link : foreignKeyLinks(doc)) {
+				result.add(link.source());
+				result.add(link.target());
 			}
 		}
 
 		return result;
+	}
+
+	private record ForeignKeyLink(String source, String target) {
+
+		String sourceTable() {
+			return source.substring(0, source.indexOf('.'));
+		}
+
+		String targetTable() {
+			return target.substring(0, target.indexOf('.'));
+		}
+
+	}
+
+	private static List<ForeignKeyLink> foreignKeyLinks(Document doc) {
+		if (!(doc.getMetadata().get("foreignKey") instanceof String metadata)) {
+			return List.of();
+		}
+		List<ForeignKeyLink> links = new ArrayList<>();
+		for (String pair : metadata.split("、")) {
+			String[] parts = pair.split("=", -1);
+			if (parts.length == 2 && isColumnReference(parts[0]) && isColumnReference(parts[1])) {
+				links.add(new ForeignKeyLink(parts[0].trim(), parts[1].trim()));
+			}
+		}
+		return links;
+	}
+
+	private static boolean isColumnReference(String reference) {
+		// JDBC metadata can contain dots in the column name itself.
+		String[] parts = reference.split("\\.", 2);
+		return parts.length == 2 && StringUtils.isNotBlank(parts[0]) && StringUtils.isNotBlank(parts[1]);
 	}
 
 	/**

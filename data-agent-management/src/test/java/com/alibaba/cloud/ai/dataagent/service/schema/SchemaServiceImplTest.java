@@ -33,6 +33,8 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.BatchingStrategy;
 import org.springframework.ai.vectorstore.filter.Filter;
 
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -332,6 +334,76 @@ class SchemaServiceImplTest {
 
 		assertNotNull(schemaDTO.getForeignKeys());
 		assertFalse(schemaDTO.getForeignKeys().isEmpty());
+	}
+
+	@Test
+	void buildSchemaFromDocuments_preservesLinksBetweenSupplementedTablesWithoutExpandingAgain() {
+		String orderCustomer = "orders.customer_id=customers.id";
+		String customerCity = "customers.city_id=cities.id";
+		String cityRegion = "cities.region_id=regions.id";
+		Document orders = createTableDoc("orders");
+		Document regions = createTableDoc("regions");
+		Document customers = createTableDoc("customers");
+		Document cities = createTableDoc("cities");
+		orders.getMetadata().put("foreignKey", orderCustomer);
+		regions.getMetadata().put("foreignKey", cityRegion);
+		customers.getMetadata()
+			.put("foreignKey", String.join("、", orderCustomer, customerCity, "customers.shop_id=shops.id"));
+		cities.getMetadata().put("foreignKey", String.join("、", customerCity, cityRegion, "cities.=customers.id", "bad"));
+
+		Filter.Expression columns = mock(Filter.Expression.class);
+		when(dynamicFilterService.buildFilterExpressionForSearchColumns(eq(1), anyList())).thenReturn(columns);
+		when(agentVectorStoreService.getDocumentsOnlyByFilter(any(), anyInt())).thenReturn(List.of(customers, cities))
+			.thenReturn(List.of(createColumnDoc("customers", "city_id"), createColumnDoc("cities", "id")));
+
+		List<Document> tables = List.of(orders, regions);
+		List<Document> fields = List.of(createColumnDoc("orders", "customer_id"));
+		SchemaDTO schema = new SchemaDTO();
+		schemaService.buildSchemaFromDocuments("1", fields, tables, schema);
+
+		assertEquals(List.of("cities", "customers", "orders", "regions"),
+				schema.getTable().stream().map(TableDTO::getName).sorted().toList());
+		assertEquals(List.of(cityRegion, customerCity, orderCustomer),
+				schema.getForeignKeys().stream().sorted().toList());
+		assertEquals(List.of(orders, regions), tables);
+		assertEquals(1, fields.size());
+		verify(dynamicFilterService).buildFilterExpressionForSearchColumns(eq(1),
+				argThat(names -> names.size() == 2 && names.containsAll(List.of("customers", "cities"))));
+		verify(agentVectorStoreService, times(2)).getDocumentsOnlyByFilter(any(), anyInt());
+		verifyNoMoreInteractions(agentVectorStoreService);
+		verifyNoInteractions(accessorFactory, tableMetadataService);
+	}
+
+	@Test
+	void buildSchemaFromDocuments_preservesDottedColumnFromH2Metadata() throws SQLException {
+		try (var connection = DriverManager.getConnection("jdbc:h2:mem:"); var statement = connection.createStatement()) {
+			statement.execute("CREATE TABLE customers(id INT PRIMARY KEY)");
+			statement.execute("CREATE TABLE orders(\"customer.id\" INT REFERENCES customers(id))");
+			try (var keys = connection.getMetaData().getImportedKeys(null, "PUBLIC", "ORDERS")) {
+				assertTrue(keys.next());
+				String link = "ORDERS." + keys.getString("FKCOLUMN_NAME") + "=CUSTOMERS.ID";
+				Document orders = createTableDoc("ORDERS");
+				orders.getMetadata().put("foreignKey", link);
+				SchemaDTO schema = new SchemaDTO();
+				schemaService.buildSchemaFromDocuments("1", List.of(), List.of(orders, createTableDoc("CUSTOMERS")), schema);
+
+				assertEquals(List.of("ORDERS.customer.id=CUSTOMERS.ID"), schema.getForeignKeys());
+				verifyNoInteractions(agentVectorStoreService, accessorFactory);
+			}
+		}
+	}
+
+	@Test
+	void buildSchemaFromDocuments_ignoresMissingAndMalformedForeignKeys() {
+		Document orders = createTableDoc("orders");
+		orders.getMetadata().remove("foreignKey");
+		Document regions = createTableDoc("regions");
+		regions.getMetadata().put("foreignKey", " 、bad、regions.id=orders.id=other.id、regions.=orders.id");
+		SchemaDTO schema = new SchemaDTO();
+		schemaService.buildSchemaFromDocuments("1", List.of(), List.of(orders, regions), schema);
+
+		assertTrue(schema.getForeignKeys().isEmpty());
+		verifyNoInteractions(agentVectorStoreService, accessorFactory);
 	}
 
 	@Test
