@@ -406,10 +406,13 @@ import semanticModelService, {
 	type SemanticModelAddDto,
 } from '~/services/semanticModel/index';
 import { useCrudPage } from '~/composables/useCrudPage/index';
+import { parseRouteAgentId } from '~/utils/agentRouteSync';
 
 const DEFAULT_AGENT_ID = 0;
 const route = useRoute();
-const agentId = computed(() => Number(route.query.agentId) || DEFAULT_AGENT_ID);
+const agentId = computed(
+	() => parseRouteAgentId(route.query.agentId) ?? DEFAULT_AGENT_ID,
+);
 
 const { $tip } = useNuxtApp();
 const { showConfirm } = useConfirm();
@@ -630,6 +633,17 @@ function openBatchImportDialog() {
 	batchImportDialogVisible.value = true;
 	importFile.value = null;
 }
+
+watch(agentId, (newId, oldId) => {
+	if (newId === oldId) return;
+	dialogVisible.value = false;
+	batchImportDialogVisible.value = false;
+	searchKeyword.value = '';
+	selectedModelIds.value = [];
+	semanticModelList.value = [];
+	modelForm.value.agentId = newId;
+	loadSemanticModels();
+});
 
 onMounted(() => loadSemanticModels());
 </script>

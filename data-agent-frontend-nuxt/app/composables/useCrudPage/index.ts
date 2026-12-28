@@ -15,6 +15,7 @@
  */
 
 import { ref, type Ref } from 'vue';
+import { createLatestRequestGuard } from '../../utils/agentRouteSync';
 
 export type CrudResult = boolean | { success: boolean; message?: string };
 
@@ -83,12 +84,20 @@ export function useCrudPage<T extends { id?: number }, TCreate = T, TUpdate = T>
 	const formRef = ref<{ validate: () => Promise<{ valid: boolean }> } | null>(null);
 	const formData = ref<T>(defaultFormFactory()) as Ref<T>;
 
+	const loadGuard = createLatestRequestGuard();
+
 	async function loadItems() {
+		const requestToken = loadGuard.next();
 		loading.value = true;
 		try {
-			items.value = await loadFn();
+			const loadedItems = await loadFn();
+			if (loadGuard.isLatest(requestToken)) {
+				items.value = loadedItems;
+			}
 		} finally {
-			loading.value = false;
+			if (loadGuard.isLatest(requestToken)) {
+				loading.value = false;
+			}
 		}
 	}
 

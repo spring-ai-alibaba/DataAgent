@@ -268,6 +268,10 @@ import agentDatasourceService from '@/services/agentDatasource';
 import DatasourceFormDialog from './DatasourceFormDialog.vue';
 import ForeignKeyDialog from './ForeignKeyDialog.vue';
 import ExpandedTableManager from './ExpandedTableManager.vue';
+import {
+	createLatestRequestGuard,
+	parseRouteAgentId,
+} from '~/utils/agentRouteSync';
 
 const route = useRoute();
 const { showConfirm } = useConfirm();
@@ -287,10 +291,12 @@ const tableFetchError = ref<Record<number, boolean>>({});
 const updatingTablesId = ref<number | null>(null);
 const initStatus = ref(false);
 const activeDatasourceId = ref<number | null>(null);
+const activeDatasourceGuard = createLatestRequestGuard();
 
 const agentId = computed(() => {
 	const id = route.params.agentId || route.query.agentId;
-	return id ? String(id) : null;
+	const parsed = parseRouteAgentId(id);
+	return parsed !== undefined ? String(parsed) : null;
 });
 
 const formDialogVisible = ref(false);
@@ -335,16 +341,20 @@ async function fetchDatasources() {
 
 async function fetchActiveDatasourceForAgent() {
 	if (!agentId.value) {
+		activeDatasourceGuard.invalidate();
 		activeDatasourceId.value = null;
 		return;
 	}
+	const requestToken = activeDatasourceGuard.next();
 	try {
 		const res = await agentDatasourceService.getActiveAgentDatasource(agentId.value);
+		if (!activeDatasourceGuard.isLatest(requestToken)) return;
 		activeDatasourceId.value = res.success ? res.data?.datasourceId ?? null : null;
 		if (res.success && res.data?.datasourceId && res.data.selectTables) {
 			selectedTables.value[res.data.datasourceId] = [...res.data.selectTables];
 		}
 	} catch {
+		if (!activeDatasourceGuard.isLatest(requestToken)) return;
 		activeDatasourceId.value = null;
 	}
 }
@@ -639,6 +649,15 @@ async function handleInitDatasource() {
 		initStatus.value = false;
 	}
 }
+
+watch(agentId, (newId, oldId) => {
+	if (newId === oldId) return;
+	activeDatasourceId.value = null;
+	expandedRows.value = [];
+	selectedTables.value = {};
+	tableFetchError.value = {};
+	fetchActiveDatasourceForAgent();
+});
 
 onMounted(() => {
 	fetchDatasources();

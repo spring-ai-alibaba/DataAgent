@@ -368,13 +368,16 @@ import businessKnowledgeService, {
 	type UpdateBusinessKnowledgeDTO,
 } from '~/services/businessKnowledge/index';
 import { useCrudPage } from '~/composables/useCrudPage/index';
+import { parseRouteAgentId } from '~/utils/agentRouteSync';
 
 // ——— 常量 ———
 const DEFAULT_AGENT_ID = 0;
 
 // ——— 路由 ———
 const route = useRoute();
-const agentId = computed(() => Number(route.query.agentId) || DEFAULT_AGENT_ID);
+const agentId = computed(
+	() => parseRouteAgentId(route.query.agentId) ?? DEFAULT_AGENT_ID,
+);
 
 // ——— 全局工具 ———
 const { $tip } = useNuxtApp();
@@ -604,6 +607,16 @@ function handleRefreshVectorStore() {
 }
 
 // ——— 生命周期 ———
+watch(agentId, (newId, oldId) => {
+	if (newId === oldId) return;
+	dialogVisible.value = false;
+	searchKeyword.value = '';
+	retryLoadingMap.value = {};
+	businessKnowledgeList.value = [];
+	knowledgeForm.value.agentId = newId;
+	loadBusinessKnowledge();
+});
+
 onMounted(() => loadBusinessKnowledge());
 </script>
 
