@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 the original author or authors.
+ * Copyright 2024-2027 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,6 +25,8 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.util.Objects;
@@ -60,9 +62,9 @@ public class ModelConfigOpsService {
 		// 2. 检查是否是激活状态
 		if (Boolean.TRUE.equals(entity.getIsActive())) {
 			try {
-				// 3. 刷新内存模型
-				log.info("Detected update on active config [{}], refreshing memory...", entity.getModelType());
-				refreshMemoryModel(entity.getModelType());
+				// 3. 事务提交后再刷新内存模型，避免并发请求读到未提交前的旧配置
+				log.info("Detected update on active config [{}], scheduling memory refresh...", entity.getModelType());
+				scheduleMemoryModelRefresh(entity.getModelType());
 			}
 			catch (Exception e) {
 				// 抛出异常回滚数据库事务
@@ -91,25 +93,38 @@ public class ModelConfigOpsService {
 		log.info("Activating config ID={}, Type={}...", id, entity.getModelType());
 		modelConfigDataService.switchActiveStatus(id, entity.getModelType());
 
-		// 3. 清空内存模型，后续请求将从已切换的配置重新加载
-		refreshMemoryModel(entity.getModelType());
+		// 3. 事务提交后再清空内存模型，确保后续请求从已提交的新配置重新加载
+		scheduleMemoryModelRefresh(entity.getModelType());
 
 		log.info("Config ID={} activated successfully.", id);
 	}
 
 	/**
-	 * 私有方法：根据实体创建并替换内存代理
+	 * 私有方法：在事务提交后（或无事务同步时立即）清空内存模型缓存
 	 */
-	private void refreshMemoryModel(ModelType type) {
-		if (ModelType.CHAT.equals(type)) {
-			aiModelRegistry.refreshChat();
-		}
-		else if (ModelType.EMBEDDING.equals(type)) {
-			aiModelRegistry.refreshEmbedding();
+	private void scheduleMemoryModelRefresh(ModelType type) {
+		Runnable refreshAction = resolveRefreshAction(type);
+		if (TransactionSynchronizationManager.isSynchronizationActive()) {
+			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+				@Override
+				public void afterCommit() {
+					refreshAction.run();
+				}
+			});
 		}
 		else {
-			throw new RuntimeException("未知的模型类型: " + type);
+			refreshAction.run();
 		}
+	}
+
+	private Runnable resolveRefreshAction(ModelType type) {
+		if (ModelType.CHAT.equals(type)) {
+			return aiModelRegistry::refreshChat;
+		}
+		if (ModelType.EMBEDDING.equals(type)) {
+			return aiModelRegistry::refreshEmbedding;
+		}
+		throw new RuntimeException("未知的模型类型: " + type);
 	}
 
 	/**

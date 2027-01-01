@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 the original author or authors.
+ * Copyright 2026-2027 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -27,6 +27,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -101,6 +103,58 @@ class ModelConfigOpsServiceTest {
 		InOrder activationOrder = inOrder(modelConfigDataService, aiModelRegistry);
 		activationOrder.verify(modelConfigDataService).switchActiveStatus(1, ModelType.CHAT);
 		activationOrder.verify(aiModelRegistry).refreshChat();
+	}
+
+	@Test
+	void testActivateConfig_insideActiveTransaction_refreshesOnlyAfterCommit() {
+		ModelConfig entity = new ModelConfig();
+		entity.setModelType(ModelType.CHAT);
+		when(modelConfigDataService.findById(1)).thenReturn(entity);
+
+		TransactionSynchronizationManager.initSynchronization();
+		TransactionSynchronizationManager.setActualTransactionActive(true);
+		try {
+			service.activateConfig(1);
+
+			verify(modelConfigDataService).switchActiveStatus(1, ModelType.CHAT);
+			verify(aiModelRegistry, never()).refreshChat();
+
+			for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+				sync.afterCommit();
+			}
+			verify(aiModelRegistry, times(1)).refreshChat();
+		}
+		finally {
+			TransactionSynchronizationManager.setActualTransactionActive(false);
+			TransactionSynchronizationManager.clearSynchronization();
+		}
+	}
+
+	@Test
+	void testUpdateAndRefresh_insideActiveTransaction_refreshesOnlyAfterCommit() {
+		ModelConfigDTO dto = new ModelConfigDTO();
+		ModelConfig entity = new ModelConfig();
+		entity.setIsActive(true);
+		entity.setModelType(ModelType.EMBEDDING);
+		when(modelConfigDataService.updateConfigInDb(dto)).thenReturn(entity);
+
+		TransactionSynchronizationManager.initSynchronization();
+		TransactionSynchronizationManager.setActualTransactionActive(true);
+		try {
+			service.updateAndRefresh(dto);
+
+			verify(modelConfigDataService).updateConfigInDb(dto);
+			verify(aiModelRegistry, never()).refreshEmbedding();
+
+			for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+				sync.afterCommit();
+			}
+			verify(aiModelRegistry, times(1)).refreshEmbedding();
+		}
+		finally {
+			TransactionSynchronizationManager.setActualTransactionActive(false);
+			TransactionSynchronizationManager.clearSynchronization();
+		}
 	}
 
 	@Test

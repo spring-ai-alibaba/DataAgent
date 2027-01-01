@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 the original author or authors.
+ * Copyright 2024-2027 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,6 +33,18 @@ public class AiModelRegistry {
 
 	private final ModelConfigDataService modelConfigDataService;
 
+	private final Object chatInitLock = new Object();
+
+	private final Object chatStateLock = new Object();
+
+	private final Object embeddingInitLock = new Object();
+
+	private final Object embeddingStateLock = new Object();
+
+	private long chatVersion;
+
+	private long embeddingVersion;
+
 	// 缓存对象 (volatile 保证可见性)
 	private volatile ChatClient currentChatClient;
 
@@ -42,58 +54,88 @@ public class AiModelRegistry {
 	// 1. 获取 ChatClient (懒加载 + 缓存)
 	// =========================================================
 	public ChatClient getChatClient() {
-		if (currentChatClient == null) {
-			synchronized (this) {
-				if (currentChatClient == null) {
-					log.info("Initializing global ChatClient...");
-					try {
-						ModelConfigDTO config = modelConfigDataService.getActiveConfigByType(ModelType.CHAT);
-						if (config != null) {
-							ChatModel chatModel = modelFactory.createChatModel(config);
-							// 核心：基于新 Model 创建新 Client，彻底消除旧参数缓存
-							currentChatClient = ChatClient.builder(chatModel).build();
-						}
-					}
-					catch (Exception e) {
-						throw new IllegalStateException("Failed to initialize the active CHAT model", e);
-					}
+		ChatClient cached = this.currentChatClient;
+		if (cached != null) {
+			return cached;
+		}
+		synchronized (chatInitLock) {
+			long version;
+			synchronized (chatStateLock) {
+				if (this.currentChatClient != null) {
+					return this.currentChatClient;
+				}
+				version = this.chatVersion;
+			}
 
-					if (currentChatClient == null) {
-						throw new IllegalStateException(
-								"No active CHAT model configured. Please configure it in the dashboard.");
-					}
+			log.info("Initializing global ChatClient...");
+			ChatClient created = null;
+			try {
+				ModelConfigDTO config = modelConfigDataService.getActiveConfigByType(ModelType.CHAT);
+				if (config != null) {
+					ChatModel chatModel = modelFactory.createChatModel(config);
+					// 核心：基于新 Model 创建新 Client，彻底消除旧参数缓存
+					created = ChatClient.builder(chatModel).build();
 				}
 			}
+			catch (Exception e) {
+				throw new IllegalStateException("Failed to initialize the active CHAT model", e);
+			}
+
+			if (created == null) {
+				throw new IllegalStateException(
+						"No active CHAT model configured. Please configure it in the dashboard.");
+			}
+
+			synchronized (chatStateLock) {
+				if (this.chatVersion == version) {
+					this.currentChatClient = created;
+				}
+			}
+			return created;
 		}
-		return currentChatClient;
 	}
 
 	// =========================================================
 	// 2. 获取 EmbeddingModel (懒加载 + 缓存)
 	// =========================================================
 	public EmbeddingModel getEmbeddingModel() {
-		if (currentEmbeddingModel == null) {
-			synchronized (this) {
-				if (currentEmbeddingModel == null) {
-					log.info("Initializing global EmbeddingModel...");
-					try {
-						ModelConfigDTO config = modelConfigDataService.getActiveConfigByType(ModelType.EMBEDDING);
-						if (config != null) {
-							currentEmbeddingModel = modelFactory.createEmbeddingModel(config);
-						}
-					}
-					catch (Exception e) {
-						throw new IllegalStateException("Failed to initialize the active EMBEDDING model", e);
-					}
+		EmbeddingModel cached = this.currentEmbeddingModel;
+		if (cached != null) {
+			return cached;
+		}
+		synchronized (embeddingInitLock) {
+			long version;
+			synchronized (embeddingStateLock) {
+				if (this.currentEmbeddingModel != null) {
+					return this.currentEmbeddingModel;
+				}
+				version = this.embeddingVersion;
+			}
 
-					if (currentEmbeddingModel == null) {
-						throw new IllegalStateException(
-								"No active EMBEDDING model configured. Please configure it in the dashboard.");
-					}
+			log.info("Initializing global EmbeddingModel...");
+			EmbeddingModel created = null;
+			try {
+				ModelConfigDTO config = modelConfigDataService.getActiveConfigByType(ModelType.EMBEDDING);
+				if (config != null) {
+					created = modelFactory.createEmbeddingModel(config);
 				}
 			}
+			catch (Exception e) {
+				throw new IllegalStateException("Failed to initialize the active EMBEDDING model", e);
+			}
+
+			if (created == null) {
+				throw new IllegalStateException(
+						"No active EMBEDDING model configured. Please configure it in the dashboard.");
+			}
+
+			synchronized (embeddingStateLock) {
+				if (this.embeddingVersion == version) {
+					this.currentEmbeddingModel = created;
+				}
+			}
+			return created;
 		}
-		return currentEmbeddingModel;
 	}
 
 	// =========================================================
@@ -101,12 +143,18 @@ public class AiModelRegistry {
 	// =========================================================
 
 	public void refreshChat() {
-		this.currentChatClient = null;
+		synchronized (chatStateLock) {
+			this.chatVersion++;
+			this.currentChatClient = null;
+		}
 		log.info("Chat cache cleared.");
 	}
 
 	public void refreshEmbedding() {
-		this.currentEmbeddingModel = null;
+		synchronized (embeddingStateLock) {
+			this.embeddingVersion++;
+			this.currentEmbeddingModel = null;
+		}
 		log.info("Embedding cache cleared.");
 	}
 
